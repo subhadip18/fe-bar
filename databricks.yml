@@ -1,0 +1,166 @@
+# NorthWave Mobile churn retention: one bundle for every compute resource.
+# Catalog, schemas and the raw Volume are created by src/00_setup.sql (idempotent), so
+# development-mode name prefixes never rename the governed UC objects.
+bundle:
+  name: northwave-churn
+
+variables:
+  catalog:
+    description: Unity Catalog catalog for the build
+    default: northwave_telco
+  warehouse_id:
+    description: SQL warehouse used by setup SQL, Genie and the app
+    default: e5cfeb2d4af90330
+  llm_endpoint:
+    description: Foundation model endpoint for free-text generation (app talking points)
+    default: databricks-claude-haiku-5-5
+  champion_version:
+    description: Registered model version served by the real-time endpoint (must match the @champion alias)
+    default: "4"
+  genie_space_id:
+    description: Genie space "NorthWave Retention Analyst" (created by src/04_genie.py)
+    default: 01f1f858fde016c0bf0ffdb69c5f347f
+  ticket_llm:
+    description: Endpoint for ticket labelling; must support JSON-schema structured output (gpt-oss-120b does here)
+    default: databricks-gpt-oss-120b
+
+resources:
+  jobs:
+    generate_data:
+      name: northwave-01-generate-data
+      description: Simulate subscribers and monthly behaviour, then land raw CSV/JSON feeds in the Volume
+      tasks:
+        - task_key: simulate
+          environment_key: gen
+          spark_python_task:
+            python_file: ./src/data/simulate.py
+            parameters: ["--catalog", "${var.catalog}"]
+        - task_key: land_raw
+          depends_on: [{task_key: simulate}]
+          environment_key: gen
+          spark_python_task:
+            python_file: ./src/data/land_raw.py
+            parameters: ["--catalog", "${var.catalog}"]
+      environments:
+        - environment_key: gen
+          spec:
+            client: "3"
+            dependencies: ["faker==30.8.2"]
+
+    train_model:
+      name: northwave-03-train-model
+      description: Unit tests, then train/evaluate/register the churn model (champion gate) and batch-score current subscribers
+      tasks:
+        - task_key: unit_tests
+          environment_key: ml
+          spark_python_task:
+            python_file: ./tests/test_churn_model.py
+        - task_key: train_register_score
+          depends_on: [{task_key: unit_tests}]
+          # A retry re-registers a duplicate model version. Serverless auto-optimization retried this task even with
+          # max_retries 0 (registered v3 AND v4, identical metrics), so it is switched off for this task.
+          disable_auto_optimization: true
+          environment_key: ml
+          spark_python_task:
+            python_file: ./src/ml/train.py
+            parameters: ["--catalog", "${var.catalog}"]
+        - task_key: batch_score
+          depends_on: [{task_key: train_register_score}]
+          environment_key: ml
+          spark_python_task:
+            python_file: ./src/ml/score.py
+            parameters: ["--catalog", "${var.catalog}"]
+      environments:
+        - environment_key: ml
+          spec:
+            client: "3"
+            dependencies: ["mlflow>=3.1", "lightgbm==4.5.0", "scikit-learn==1.5.2", "pytest", "databricks-sdk>=0.81"]
+
+    semantic_layer:
+      name: northwave-04-semantic-layer
+      description: Apply the governed metric views and gold views (DABs has no native metric-view resource)
+      tasks:
+        - task_key: apply_metric_views
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            file:
+              path: ./src/03_semantic_layer.sql
+
+  apps:
+    retention_app:
+      name: northwave-retention
+      description: Agent queue + call workspace and manager KPIs/capacity planner (Dash)
+      source_code_path: ./app
+      permissions:   # who may open the app (the Agent/Manager switch inside it is a view switch, not authorization)
+        - group_name: retention_agents
+          level: CAN_USE
+        - group_name: retention_analysts
+          level: CAN_USE
+      resources:   # every permission the app's service principal holds is declared here
+        - name: sql-warehouse
+          sql_warehouse: {id: "${var.warehouse_id}", permission: CAN_USE}
+        - name: churn-endpoint
+          serving_endpoint: {name: "${resources.model_serving_endpoints.churn_endpoint.name}", permission: CAN_QUERY}
+        - name: llm-endpoint
+          serving_endpoint: {name: "${var.llm_endpoint}", permission: CAN_QUERY}
+        - name: genie-space
+          genie_space: {name: NorthWave Retention Analyst, space_id: "${var.genie_space_id}", permission: CAN_RUN}
+        - name: lakebase
+          postgres:
+            branch: projects/northwave-retention/branches/production
+            database: projects/northwave-retention/branches/production/databases/databricks-postgres
+            permission: CAN_CONNECT_AND_CREATE   # only level the schema allows; table access is narrowed by PG grants
+        - name: uc-subscribers   # contact details; UC column masks apply to the app's identity
+          uc_securable: {securable_full_name: "${var.catalog}.silver.subscribers", securable_type: TABLE, permission: SELECT}
+        - name: uc-churn-metrics
+          uc_securable: {securable_full_name: "${var.catalog}.gold.churn_metrics", securable_type: TABLE, permission: SELECT}
+        - name: uc-risk-metrics
+          uc_securable: {securable_full_name: "${var.catalog}.gold.risk_metrics", securable_type: TABLE, permission: SELECT}
+        - name: uc-offer-metrics
+          uc_securable: {securable_full_name: "${var.catalog}.gold.offer_metrics", securable_type: TABLE, permission: SELECT}
+
+  model_serving_endpoints:
+    churn_endpoint:
+      name: northwave-churn-scoring
+      config:
+        served_entities:
+          - name: churn-champion
+            entity_name: ${var.catalog}.gold.churn_model
+            # Pinned: an endpoint does NOT follow the @champion alias. To promote, move the alias AND bump this.
+            entity_version: ${var.champion_version}
+            workload_size: Small
+            scale_to_zero_enabled: false   # always on: no cold start during the customer demo; stop it afterwards
+        traffic_config:
+          routes:
+            - served_entity_name: churn-champion
+              traffic_percentage: 100
+      ai_gateway:
+        inference_table_config:          # every request/response logged to Delta for monitoring
+          enabled: true
+          catalog_name: ${var.catalog}
+          schema_name: gold
+          table_name_prefix: churn_endpoint
+
+  pipelines:
+    churn_pipeline:
+      name: northwave-02-churn-pipeline
+      catalog: ${var.catalog}
+      schema: bronze           # default; silver/gold tables use schema-qualified names
+      serverless: true
+      continuous: false        # batch: triggered after each data drop
+      channel: current
+      photon: true
+      root_path: ./src/pipeline
+      libraries:
+        - glob:
+            include: ./src/pipeline/**
+      configuration:
+        landing_path: /Volumes/${var.catalog}/raw/landing
+        ticket_llm: ${var.ticket_llm}
+
+targets:
+  dev:
+    default: true
+    mode: development
+    workspace:
+      profile: fevm

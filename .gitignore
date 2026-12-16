@@ -1,0 +1,15 @@
+# Local state and tooling (not part of the submission)
+.databricks/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+.env
+*.env
+.pytest_cache/
+.vscode/
+# Local working notes (decisions are summarised in README.md)
+docs/
+# Deck build (the deck PDF is attached to the submission separately)
+design/
+decks/
