@@ -101,7 +101,7 @@ def manager_view():
                                     marks={m: f"{m // 1000}k" for m in (1000, 4000, 8000, 12000, 16000)})], md=6),
                 dbc.Col([dbc.Label("Save rate (accepted and stayed)"),
                          dcc.Slider(id="save", min=0.05, max=0.6, step=0.05, value=0.25,
-                                    marks={v: f"{int(v * 100)}%" for v in (0.05, 0.2, 0.36, 0.5, 0.6)})], md=6),
+                                    marks={v: f"{int(v * 100)}%" for v in (0.05, 0.25, 0.3, 0.5, 0.6)})], md=6),
             ]),
             dcc.Loading(html.Div(id="plan-out", className="mt-3")),
             html.Small("Expected churners reached = sum of model probabilities of the top-N risk list (current scores). "
