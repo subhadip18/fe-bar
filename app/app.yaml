@@ -1,0 +1,14 @@
+command: ["gunicorn", "app:server", "--workers", "2", "--threads", "4", "--bind", "0.0.0.0:8000", "--timeout", "60"]
+env:
+  - name: DATABRICKS_WAREHOUSE_ID
+    valueFrom: sql-warehouse
+  - name: CHURN_ENDPOINT
+    valueFrom: churn-endpoint
+  - name: LLM_ENDPOINT
+    valueFrom: llm-endpoint
+  - name: GENIE_SPACE_ID
+    valueFrom: genie-space
+  - name: LAKEBASE_ENDPOINT        # resource path of the Lakebase compute (used for OAuth DB credentials)
+    value: projects/northwave-retention/branches/production/endpoints/primary
+  - name: UC_GOLD
+    value: northwave_telco.gold
