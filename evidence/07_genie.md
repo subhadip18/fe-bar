@@ -5,6 +5,10 @@
 - **Latest run 2026-12-16**, after `gold.retention_offers` moved from the pipeline into this job (its source only exists once
   Lakehouse Sync runs): SUCCESS; `gold.retention_offers` 6,027 rows (max offer_id 6032); `offer_metrics` acceptance matched
   35.6% (1,252 of 3,519 resolved) vs unmatched 12.9% (148 of 1,151, `no_offer` excluded); the 2 group grants re-applied.
+- **Incident 2026-12-17:** that re-run dropped every grant on the 3 metric views: `CREATE OR REPLACE` on a metric view makes a new
+  object. The manager view failed (`INSUFFICIENT_PERMISSIONS ... does not have SELECT on ... gold.churn_metrics`, warehouse query
+  history). Fix: task `reapply_grants` (`src/03b_view_grants.sql`) now runs after every apply; re-run, then SHOW GRANTS:
+  `churn_metrics | risk_metrics | offer_metrics: app SP SELECT, retention_agents SELECT, retention_analysts SELECT`.
 - **Genie space:** "NorthWave Retention Analyst", id `01f1f858fde016c0bf0ffdb69c5f347f`, built by `src/04_genie.py` (idempotent).
   Sources: the 3 metric views + incidents view only (raw facts left out so KPIs cannot be re-derived differently; no PII reachable).
 - **Offers reach Genie natively:** app writes → Lakebase `retention_ops.retention_offers` → **Lakehouse Sync** (CDC, Beta)

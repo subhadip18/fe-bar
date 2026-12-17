@@ -113,7 +113,7 @@ databricks bundle run train_model -t dev            # 3  tests -> train/gate/reg
 python src/02_lakebase.py --profile fevm --check    # 4  synced table + offers table + Lakehouse Sync + read/write check
 python src/data/seed_offers.py --profile fevm       # 5  offer history (once)
 #   wait until silver.lb_retention_offers_history shows the seeded rows (about 1 min)
-databricks bundle run semantic_layer -t dev         # 6  gold.retention_offers + metric views
+databricks bundle run semantic_layer -t dev         # 6  gold.retention_offers + metric views, then re-grants them
 #   run src/01_governance.sql PART 2 (per-table grants)
 python src/04_genie.py --profile fevm --eval        # 7  Genie space + 12-question benchmark (set genie_space_id once)
 databricks bundle deploy -t dev                     #    now the endpoint, Genie resource and app can be created

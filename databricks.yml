@@ -85,6 +85,12 @@ resources:
             warehouse_id: ${var.warehouse_id}
             file:
               path: ./src/03_semantic_layer.sql
+        - task_key: reapply_grants   # recreating a metric view drops its grants (see the file header)
+          depends_on: [{task_key: apply_metric_views}]
+          sql_task:
+            warehouse_id: ${var.warehouse_id}
+            file:
+              path: ./src/03b_view_grants.sql
 
   apps:
     retention_app:
