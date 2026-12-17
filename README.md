@@ -24,7 +24,7 @@ flowchart LR
   OF --> MV --> G[Genie space]
 ```
 
-## Proof it ran (workspace `fevm`, 2026-12-14 to 16, synthetic data)
+## Proof it ran (workspace `fevm`, 2026-12-14 to 17, synthetic data)
 | Stage | Result | Evidence |
 |---|---|---|
 | Data | 50k subscribers, 540k subscriber-months, ~1% planted defects; Coastal network incident drives churn a month later | `01_data` |
@@ -34,7 +34,7 @@ flowchart LR
 | Model | Out-of-time test: AUC 0.716, lift 3.08× vs baseline 0.673 / 2.68×; ceiling 0.724 → 96% of achievable; v4 @champion | `04_model` |
 | Serving | Live equals batch (max diff 0.000000); model 15 ms server-side; 117-172 ms end to end in the app | `05_serving` |
 | Lakebase | Synced 39,245 scores (no PII); offers write + JOIN in Postgres; CHECK rejects bad values; Lakehouse Sync: 6,030 inserts in UC | `06_lakebase` |
-| Genie | 12-question benchmark 8/12 → 11/12; a wrong "why" answer was diagnosed and fixed | `07_genie` |
+| Genie | 12-question benchmark 8/12 → 11/12; a wrong "why" answer was diagnosed and fixed; metric-view grants re-applied by the job | `07_genie` |
 | App | Browser click-through, deployment log, offers #6004/#6012 visible in UC; AI talking points eval 15/20 → 17-20/20, holdout 20/20 | `08_app` |
 
 ## Key decisions and trade-offs
@@ -45,6 +45,7 @@ flowchart LR
 - **Data quality from run output.** DROP on bad meter readings hid 108 customers from scoring, so I switched it to WARN. A month-parse
   bug nulled every billing feature without failing, so I added a FAIL-UPDATE guard. I caught it by checking business numbers.
 - **Governance.** PII lives only in `silver.subscribers`, the only granted PII table. Gold, Lakebase, Genie and LLM prompts carry no customer PII.
+  Recreating a metric view drops its grants: a re-run cut the app off (`INSUFFICIENT_PERMISSIONS`), so the job now re-applies them.
 - **The model target changed with evidence.** I planned AUC 0.80. The simulator's true probabilities cap any model at 0.724, so
   0.80 was impossible. The gate is now: beat the baseline, AUC ≥ 0.70, lift ≥ 2.8× (about 90% of the ceiling). Caveat: I set these
   after seeing test results, so the pilot's first labelled month is the clean holdout.
@@ -70,12 +71,18 @@ flowchart LR
   (I seeded those rates), so it shows the mechanism, not a finding. The pilot measures the real rates.
 - **Recommendation:** a national High-tier pilot in January, eight weeks, to measure the save rate, then size the team for 1.6%.
 
-## Platform-first (custom code only for gaps)
+## Platform-first
 Lakeflow SDP, Auto Loader, AI Functions, UC masks and grants, MLflow + UC registry, Model Serving + AI Gateway inference tables,
-Lakebase synced tables + Lakehouse Sync, metric views, Genie + native benchmark, Databricks Apps resources. Gaps filled with code:
+Lakebase synced tables + Lakehouse Sync, metric views, Genie + native benchmark, Databricks Apps resources. Custom code is the app,
+the model training and these platform gaps:
 the synced table and Lakehouse Sync (`src/02_lakebase.py`; the bundle's `synced_database_tables` targets a deprecated API, and the
 newer `postgres_*` bundle resources are the next step), metric views (no bundle resource; a bundle SQL job), offer seeding.
 
 ## Phase 2 (designed, not built)
-On-behalf-of-user auth · AI Gateway guardrails on the LLM · request-id idempotency column · Lakebase objects as `postgres_*` bundle
-resources · score history for risk trends · `prod` target with its own catalog, promoted by CI (`bundle validate` + tests).
+- **Per-agent identity:** on-behalf-of-user auth, so UC masks decide per agent (agents see contact details, analysts do not).
+- **Live scoring that earns its cost:** feed same-day events (dropped calls, new tickets) into the live score; until then, scale the
+  endpoint to zero after the demo.
+- **Better offers from real outcomes:** agents record the reason the customer gives; pilot outcomes train an uplift model
+  ("which offer works for whom"), replacing the seeded acceptance rates.
+- **Production:** AI Gateway guardrails on the LLM, Lakebase objects as `postgres_*` bundle resources, and a `prod` target with its
+  own catalog, promoted by CI (`bundle validate` + tests).
